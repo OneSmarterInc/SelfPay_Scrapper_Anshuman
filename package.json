@@ -1,0 +1,15 @@
+{
+  "devDependencies": {
+    "acorn": "8.19.0",
+    "prettier": "3.10.1"
+  },
+  "name": "clearprice-dev",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Development tooling for the local Clearprice application",
+  "scripts": {
+    "test": "node --test tests/*.test.cjs",
+    "format": "prettier --write static tests/**/*.cjs package.json",
+    "format:check": "prettier --check static tests/**/*.cjs package.json"
+  }
+}

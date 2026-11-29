@@ -1,3 +1,26 @@
-const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const vm=require('node:vm');const source=fs.readFileSync('static/app.js','utf8');const c=vm.createContext({});vm.runInContext(source.slice(source.indexOf('function dashboardStats('),source.indexOf('async function loadDashboard(')),c);
-test('dashboard gaps overlap honestly and active counts exclude paused',()=>{const s=c.dashboardStats([{missing_fields:['Current usable email'],missing_price_fields:['MRI self-pay (USD)']},{missing_fields:[],missing_price_fields:[]}],[{status:'running'},{status:'paused'},{status:'completed'}],{pending:3,applied:2});assert.equal(s.total,2);assert.equal(s.contactGaps,1);assert.equal(s.contactsPresent,1);assert.equal(s.gaps.find(x=>x.label==='MRI price').count,1);assert.equal(s.active,1);assert.equal(s.paused,1);assert.equal(s.pending,3);});
-test('empty dashboard has finite bars and zero counts',()=>{const s=c.dashboardStats([],[],{});assert.equal(s.total,0);assert.equal(s.contactsPresent,0);assert.doesNotMatch(c.dashboardBar(0,0),/NaN|Infinity/);assert.match(c.dashboardBar(8,4),/width="100"/);});
+const { sourceIndex, statementSource } = require('./helpers/frontend-source.cjs');
+const test = require('node:test'),
+  assert = require('node:assert/strict'),
+  fs = require('node:fs'),
+  vm = require('node:vm');
+const source = fs.readFileSync('static/app.js', 'utf8');
+const c = vm.createContext({});
+vm.runInContext(
+  source.slice(
+    sourceIndex(source, 'function dashboardBar('),
+    sourceIndex(source, 'function renderDashboardData('),
+  ),
+  c,
+);
+test('dashboard bars stay finite for empty data and clamp at 100 percent', () => {
+  assert.doesNotMatch(c.dashboardBar(0, 0), /NaN|Infinity/);
+  assert.match(c.dashboardBar(8, 4), /width="100"/);
+});
+test('dashboard uses the server summary without downloading the directory', () => {
+  const load = source.slice(
+    sourceIndex(source, 'async function loadDashboard('),
+    sourceIndex(source, "$('refreshDashboard').onclick"),
+  );
+  assert.match(load, /api\(\s*'\/api\/dashboard'/);
+  assert.doesNotMatch(load, /\/api\/directory|correctDashboardPriceGaps/);
+});

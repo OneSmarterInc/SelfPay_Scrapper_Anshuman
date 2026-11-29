@@ -1,0 +1,199 @@
+{
+  "nashville": [
+    [
+      "X-rays",
+      "45",
+      "X-ray",
+      "not specified"
+    ],
+    [
+      "Ultrasound",
+      "160",
+      "Ultrasound",
+      "not specified"
+    ],
+    [
+      "CT without contrast",
+      "300",
+      "CT",
+      "without contrast"
+    ],
+    [
+      "CT with contrast",
+      "350",
+      "CT",
+      "with contrast"
+    ],
+    [
+      "CT with and without contrast",
+      "400",
+      "CT",
+      "without and with contrast"
+    ],
+    [
+      "MRI without contrast",
+      "500",
+      "MRI",
+      "without contrast"
+    ],
+    [
+      "MRI with and without contrast",
+      "700",
+      "MRI",
+      "without and with contrast"
+    ]
+  ],
+  "reno": [
+    [
+      "Diagnostic MRI - W/O Contrast",
+      "399",
+      "MRI",
+      "without contrast"
+    ]
+  ],
+  "central_prices": [
+    [
+      "X-Ray",
+      "65",
+      "X-ray",
+      "not specified"
+    ],
+    [
+      "Ultrasound",
+      "250",
+      "Ultrasound",
+      "not specified"
+    ],
+    [
+      "Echocardiogram",
+      "300",
+      "Ultrasound",
+      "not specified"
+    ],
+    [
+      "CT, Abdomen & Pelvis Without Contrast",
+      "350",
+      "CT",
+      "without contrast"
+    ],
+    [
+      "CT, Without Contrast",
+      "300",
+      "CT",
+      "without contrast"
+    ],
+    [
+      "CT, With Contrast",
+      "375",
+      "CT",
+      "with contrast"
+    ],
+    [
+      "MR, Without Contrast",
+      "425",
+      "MRI",
+      "without contrast"
+    ],
+    [
+      "MR, With Contrast",
+      "550",
+      "MRI",
+      "with contrast"
+    ],
+    [
+      "Arthrogram",
+      "1000",
+      "Other imaging",
+      "not specified"
+    ]
+  ],
+  "central_reviews": [],
+  "core": [
+    [
+      "MRI Extremity (Upper or Lower) Without Contrast",
+      "400",
+      "MRI",
+      "without contrast"
+    ],
+    [
+      "MRI Spine (Cervical Thoracic Lumbar) Without Contrast",
+      "500",
+      "MRI",
+      "without contrast"
+    ],
+    [
+      "MRI any Body Part With and Without Contrast",
+      "700",
+      "MRI",
+      "without and with contrast"
+    ],
+    [
+      "MRI Brain Without Contrast",
+      "400",
+      "MRI",
+      "without contrast"
+    ],
+    [
+      "MRI Brain With and Without Contrast",
+      "700",
+      "MRI",
+      "without and with contrast"
+    ],
+    [
+      "MRI Arthrogram Shoulder",
+      "1102",
+      "MRI",
+      "not specified"
+    ],
+    [
+      "MRI Arthrogram Hip",
+      "1327",
+      "MRI",
+      "not specified"
+    ]
+  ],
+  "methodist_pdf": [
+    [
+      "X-Ray",
+      "50",
+      "X-ray",
+      "not specified"
+    ],
+    [
+      "Ultrasound",
+      "200",
+      "Ultrasound",
+      "not specified"
+    ],
+    [
+      "MRI without contrast",
+      "500",
+      "MRI",
+      "without contrast"
+    ],
+    [
+      "MRI with and without contrast",
+      "500",
+      "MRI",
+      "without and with contrast"
+    ],
+    [
+      "CT without contrast",
+      "350",
+      "CT",
+      "without contrast"
+    ],
+    [
+      "CT with and without contrast",
+      "350",
+      "CT",
+      "without and with contrast"
+    ],
+    [
+      "CT Calcium Score",
+      "85",
+      "CT",
+      "not specified"
+    ]
+  ]
+}

@@ -1,28 +1,32 @@
+# Local environments and generated caches
 .venv/
-venv/
+node_modules/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
 .coverage
 htmlcov/
+
+# User data, generated exports, and local credentials
 data/
 exports/
-backups/
-benchmarks/
-.impeccable/
 .env
 .env.*
 !.env.example
-*.log
-*.sqlite*
-*.db
-*.tmp
-*.pem
-*.key
-.DS_Store
+
+# Optional local benchmark captures and generated reports
+benchmarks/before/
+benchmarks/after/
+benchmarks/replay/
+benchmarks/reno-followup/
+benchmarks/summary.json
+benchmarks/accuracy-report.html
+benchmarks/*-results.csv
+benchmarks/live-validation-*.json
+
+# Editor and operating-system files
+.vscode/
+.idea/
 Thumbs.db
-*.xlsx
-*.xls
-*.csv
-!examples/*.csv
-*.pdf
+.DS_Store
