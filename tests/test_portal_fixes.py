@@ -68,3 +68,21 @@ def test_invalidated_count_and_uncached_api(tmp_path, monkeypatch):
         assert response.json()["counts"]["invalidated"] == 1
         assert response.headers["cache-control"] == "no-store"
         assert client.get("/api/session").headers["cache-control"] == "no-store"
+
+
+def test_existing_workspace_installs_status_index_for_directory_proposals(tmp_path):
+    from clearprice.directory.store import Store
+
+    store = seed(tmp_path)
+    with store.connect() as db:
+        db.execute("DROP INDEX dashboard_proposals_status_id")
+
+    store = Store(tmp_path)
+    with store.connect() as db:
+        plan = db.execute(
+            "EXPLAIN QUERY PLAN SELECT p.body FROM proposals p "
+            "JOIN dashboard_proposals d ON d.id=p.id "
+            "WHERE d.status IN ('pending','approved') ORDER BY p.rowid DESC"
+        ).fetchall()
+    assert any("dashboard_proposals_status_id" in step[3] for step in plan)
+    assert not any(step[3] == "SCAN p" for step in plan)

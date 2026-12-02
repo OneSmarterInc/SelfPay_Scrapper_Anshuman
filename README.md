@@ -20,22 +20,25 @@ and `apify_followup.py` launch commands remain available through small compatibi
 ## Project layout
 
 ```text
-clearprice/       Application package
-  web.py         HTTP routes, local session protection, and scan lifecycle
+clearprice/      Python application
+  web.py          FastAPI routes, local session protection, and scan lifecycle
   scraping/      Crawl scheduling, public-site fetching, and browser rendering
   extraction/    HTML, PDF/OCR, imaging prices, and contact extraction
-  directory/     Records, matching, proposals, review, audit, and exports
+  directory/     Provider records, matching, proposals, review, and exports
+  imports/       Provider-approved document and workbook imports
   cloud/         Optional Apify planning, billing, scheduling, and imports
   monitoring/    Local scan monitoring and bounded recovery
-  storage/       Atomic snapshot persistence
+  storage/       Resumable checkpoints and atomic snapshots
   paths.py       Shared workspace paths
 static/          Browser interface
-tests/           Python integration/regression tests and JavaScript tests
-benchmarks/      Manual benchmark tools and expected offers (captures remain local)
-docs/            Workflow, cloud integration, and architecture documentation
-data/            Local records, scans, browsers, and monitoring state (not source)
-exports/         Generated user exports (not source)
+tests/           Python and JavaScript tests
+benchmarks/      Benchmark tools and expected results
+docs/            Workflow, cloud integration, and architecture guides
+examples/        Sample directory import template
 ```
+
+The app creates `data/` for local records, scans, and browser files. Generated
+exports go in `exports/`. Git ignores both directories and local benchmark captures.
 
 ## Development checks
 

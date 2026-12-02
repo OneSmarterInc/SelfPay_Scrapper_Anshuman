@@ -12,6 +12,18 @@ FIELDS = [
 
 
 def install(db):
+    _install_projection(db)
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='dashboard_proposals_status_id'"
+    ).fetchone():
+        # Read the small status projection before looking up large proposal bodies.
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS dashboard_proposals_status_id "
+            "ON dashboard_proposals(status,id)"
+        )
+
+
+def _install_projection(db):
     if db.execute("SELECT 1 FROM metadata WHERE key='dashboard_projection_v1'").fetchone():
         return
     db.execute("BEGIN IMMEDIATE")
