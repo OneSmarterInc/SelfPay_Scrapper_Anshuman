@@ -642,7 +642,9 @@ class Store:
 
 
 def build_proposals(job, records):
-    job = dict(job)
+    from clearprice.directory.linking import link_saved_job
+
+    job = link_saved_job(job, records)
     baseline_by_id = {r["id"]: r for r in records}
     unique = {}
     for original in job.get("results", []):

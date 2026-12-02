@@ -21,7 +21,7 @@ from clearprice.directory.exports import MIME, directory_workbook, scan_workbook
 from clearprice.directory.importer import parse_directory
 from clearprice.directory.matching import FacilityIndex
 from clearprice.directory.store import Store, build_proposals, has_numeric_price, missing
-from clearprice.directory.workbooks import read_file, template, validate_files
+from clearprice.directory.workbooks import MAX_SCAN_PROVIDERS, read_file, template, validate_files
 from clearprice.imports.routes import router as provider_import_router
 from clearprice.paths import DATA_DIR, PROJECT_ROOT, STATIC_DIR
 from clearprice.scraping.crawler import canonical, crawl
@@ -419,8 +419,8 @@ async def apify_prepare_excel(payload: ScanWorkbook):
 class ScanInput(BaseModel):
     concurrency: int = Field(4, ge=1, strict=True)
     files: list[ScanWorkbook] = Field(default_factory=list, max_length=10)
-    urls: list[str] = Field(default_factory=list, max_length=20)
-    record_ids: list[str] = Field(default_factory=list, max_length=20000)
+    urls: list[str] = Field(default_factory=list, max_length=MAX_SCAN_PROVIDERS)
+    record_ids: list[str] = Field(default_factory=list, max_length=MAX_SCAN_PROVIDERS)
     max_pages: int | None = Field(None, ge=1)
     max_depth: int | None = Field(None, ge=0)
 
@@ -432,8 +432,8 @@ async def start_scan(payload: ScanInput):
     hospitals = []
     selected = []
     try:
-        for url in dict.fromkeys(payload.urls):
-            url = canonical(url)
+        typed_urls = dict.fromkeys(canonical(url) for url in payload.urls)
+        for url in typed_urls:
             hospitals.append({"name": url.split("/")[2], "url": url, "record_id": None})
         indexed = {r["id"]: r for r in directory()["records"]}
         uploaded = validate_files(payload.files, indexed)
@@ -443,36 +443,48 @@ async def start_scan(payload: ScanInput):
             row = indexed[key]
             if not row["urls"]:
                 raise ValueError(f"{row['name']} has no source URL. Add a verified website first.")
+            url = canonical(row["urls"][0])
+            if url in typed_urls:
+                raise ValueError("A typed URL is already included in a selected directory record.")
             selected.append(row)
             hospitals.append(
                 {
                     "name": row["name"],
-                    "url": canonical(row["urls"][0]),
+                    "url": url,
                     "seed_urls": row["urls"],
                     "record_id": key,
                 }
             )
         for row in uploaded:
+            if row["url"] in typed_urls:
+                raise ValueError("A typed URL is already included in an Excel file.")
             if row["record_id"]:
                 selected.append(indexed[row["record_id"]])
             hospitals.append(row)
-        urls_seen, ids_seen = set(), set()
+        from clearprice.directory.linking import ScanLinker
+
+        linker = ScanLinker(indexed.values())
+        selected_ids = {r["id"] for r in selected}
+        for hospital in hospitals:
+            rid = linker.link(hospital)
+            if rid and rid not in selected_ids:
+                selected.append(indexed[rid])
+                selected_ids.add(rid)
+        ids_seen = set()
         for hospital in hospitals:
             rid = hospital.get("record_id")
-            if (hospital["url"] in urls_seen and (payload.urls or payload.files)) or (
-                rid and rid in ids_seen
-            ):
+            if rid and rid in ids_seen:
                 raise ValueError(
-                    "Duplicate provider across Excel files, selected records or typed URLs. Include each provider once."
+                    "Duplicate directory record ID in the scan. Include each directory record once."
                 )
-            urls_seen.add(hospital["url"])
-            ids_seen.add(rid)
+            if rid:
+                ids_seen.add(rid)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    if not hospitals or len(hospitals) > (20 if payload.urls or payload.files else 20000):
+    if not hospitals or len(hospitals) > MAX_SCAN_PROVIDERS:
         raise HTTPException(
             400,
-            "Select directory records, or use up to 20 providers when including Excel files or typed URLs.",
+            f"Include 1 to {MAX_SCAN_PROVIDERS:,} providers across all scan inputs.",
         )
     job = {
         "id": uuid.uuid4().hex,

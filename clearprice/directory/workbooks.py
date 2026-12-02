@@ -12,6 +12,7 @@ from clearprice.directory.exports import workbook
 from clearprice.scraping.crawler import canonical
 
 HEADERS = ["Provider name", "Official website", "Directory record ID (optional)"]
+MAX_SCAN_PROVIDERS = 20_000
 NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 
@@ -39,13 +40,13 @@ def template(*, apify=False):
                         "Limits",
                         "One .xlsx file, up to 2 MB and 20,000 provider rows."
                         if apify
-                        else "Up to 10 .xlsx files, 2 MB each, and 20 total providers including selected directory records and typed URLs.",
+                        else f"Up to 10 .xlsx files, 2 MB each, and {MAX_SCAN_PROVIDERS:,} providers per scan across all inputs.",
                     ],
                     [
                         "Validation",
                         "Shared websites are batched once. Keep each center and URL pair on one row. No formulas, merged cells or extra columns."
                         if apify
-                        else "No formulas, merged cells, extra columns, duplicate websites or duplicate record IDs. All files must pass before scanning.",
+                        else "Separate provider rows can share a website. Upload each file once and use each directory record ID once. No formulas, merged cells or extra columns.",
                     ],
                     [
                         "Privacy",
@@ -66,7 +67,7 @@ def xml(z, path):
     return ET.fromstring(data)
 
 
-def read_file(name, encoded, *, max_rows=20):
+def read_file(name, encoded, *, max_rows=MAX_SCAN_PROVIDERS):
     if not name.lower().endswith(".xlsx"):
         raise ValueError("Only .xlsx files are accepted; download the template.")
     try:
@@ -172,13 +173,13 @@ def read_file(name, encoded, *, max_rows=20):
                             "upload_row": number,
                         }
                     )
+                    if len(rows) > max_rows:
+                        raise ValueError(f"Providers: maximum {max_rows:,} providers per scan.")
             first = root.find("s:sheetData/s:row", NS)
             if first is None or first.get("r") != "1":
                 raise ValueError("Providers row 1: template headers are missing.")
             if not rows:
                 raise ValueError("Providers: add at least one provider below the headers.")
-            if len(rows) > max_rows:
-                raise ValueError(f"Providers: maximum {max_rows:,} providers per scan.")
             return rows
     except (
         zipfile.BadZipFile,
@@ -206,22 +207,26 @@ def validate_record(row, indexed):
 
 def validate_files(files, indexed):
     rows, errors = [], []
+    seen_files = set()
     for file in files:
+        if file.content in seen_files:
+            errors.append(f"{file.name}: duplicate Excel file.")
+            continue
+        seen_files.add(file.content)
         try:
             rows.extend(read_file(file.name, file.content))
         except ValueError as exc:
             errors.append(f"{file.name}: {exc}")
-    seen_urls, seen_ids = set(), set()
+    if len(rows) > MAX_SCAN_PROVIDERS:
+        raise ValueError(f"Use up to {MAX_SCAN_PROVIDERS:,} providers per scan.")
+    seen_ids = set()
     for row in rows:
         label = f"{row['upload_file']} / Providers row {row['upload_row']}"
         rid = row["record_id"]
-        if row["url"] in seen_urls or (rid and rid in seen_ids):
-            errors.append(
-                label + ": duplicate website or directory record ID across the selected files."
-            )
-        seen_urls.add(row["url"])
-        seen_ids.add(rid)
+        if rid and rid in seen_ids:
+            errors.append(label + ": duplicate directory record ID across the selected files.")
         if rid:
+            seen_ids.add(rid)
             issue = validate_record(row, indexed)
             if issue:
                 errors.append(label + ": " + issue)

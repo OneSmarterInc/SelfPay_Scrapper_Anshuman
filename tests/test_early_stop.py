@@ -46,7 +46,7 @@ def test_stop_after_required_details_moves_to_next_center(monkeypatch):
             return (
                 url,
                 "text/html",
-                b'<html><script type="application/ld+json">{"@type":"MedicalClinic","name":"Imaging","address":{"streetAddress":"12 Main St","addressLocality":"Reno","addressRegion":"NV","postalCode":"89511"},"telephone":"775-555-0100"}</script><p>Contact our imaging center for appointments and directions.</p></html>',
+                b'<html><script type="application/ld+json">{"@type":"MedicalClinic","name":"Imaging","address":{"streetAddress":"12 Main St","addressLocality":"Reno","addressRegion":"NV","postalCode":"89511"},"telephone":"775-555-0100"}</script><p>Contact our imaging center for appointments and directions. info@clinic.org</p></html>',
             )
         if url.endswith(("/pricing", "/cash-prices")):
             return (

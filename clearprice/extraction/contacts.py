@@ -22,6 +22,13 @@ PHONE = re.compile(
 MEDICAL = re.compile(r"hospital|imaging|radiology|medical|diagnostic|MRI|clinic", re.I)
 
 
+def published_emails(text):
+    # Only explicit bracketed obfuscation, never guess an address from prose.
+    text = re.sub(r"\s*[\[(]at[\])]\s*", "@", text, flags=re.I)
+    text = re.sub(r"\s*[\[(]dot[\])]\s*", ".", text, flags=re.I)
+    return EMAIL.findall(text)
+
+
 def clean(value):
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
@@ -171,6 +178,22 @@ def extract_contacts(raw, url):
     for tag in soup.select("script,style,template,noscript,[hidden],[aria-hidden=true]"):
         tag.decompose()
 
+    for node in soup.select("[data-cfemail]"):
+        try:
+            encoded = bytes.fromhex(node.get("data-cfemail", ""))
+            decoded = bytes(value ^ encoded[0] for value in encoded[1:]).decode("utf-8")
+        except (ValueError, IndexError, UnicodeDecodeError):
+            continue
+        add("email", decoded, "Published encoded email: " + decoded)
+    # Join inline markup within a single text block, never across neighboring blocks.
+    for block in soup.select("p,li,address,td,div,span,a"):
+        if block.find(["p", "li", "address", "td", "div", "br"]):
+            continue
+        if any(published_emails(str(node)) for node in block.strings):
+            continue
+        for value in published_emails(block.get_text("", strip=False)):
+            add("email", value, block.get_text(" ", strip=True))
+
     def full_address(value):
         return (
             len(value) < 350
@@ -272,10 +295,11 @@ def extract_contacts(raw, url):
     phone_contexts = {}
     for node in soup.find_all(string=True):
         line = clean(node)
+        for email in published_emails(line):
+            start = max(0, line.lower().find(email.lower()) - 150)
+            add("email", email, line[start : start + 2200])
         if len(line) > 1600:
             continue
-        for email in EMAIL.findall(line):
-            add("email", email, line)
         phones = CONTACT_PHONE.findall(line)
         if not phones:
             continue

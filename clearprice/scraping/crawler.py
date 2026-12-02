@@ -91,6 +91,10 @@ def early_stop_reason(coverage, queue, contact_pages):
     ):
         return ""
     if coverage["complete"]:
+        if not coverage["found"].get("email") and any(
+            priority in (1, 2) for priority, _, _ in queue
+        ):
+            return ""
         return "Required details found"
     if contact_pages >= 10 or not any(priority <= 2 for priority, _, _ in queue):
         return "Pricing checked; contact search finished"
@@ -277,7 +281,7 @@ async def _crawl_serial(job, save, limits=None):
         persist(current)
 
     job.setdefault("started_at", datetime.now(timezone.utc).isoformat())
-    job["extraction_version"] = 7
+    job["extraction_version"] = 8
     job.setdefault("contacts", [])
     job.setdefault("entities", [])
     cp = job.get("checkpoint")
@@ -523,9 +527,18 @@ async def _crawl_serial(job, save, limits=None):
                     heapq.heapify(queue)
                 hospital.pop("stop_reason", None)
                 while queue and not job.get("cancel_requested"):
-                    allow_new = (
-                        job.get("max_pages") is None or attempted < job["max_pages"]
-                    ) and hospital.get("focused_attempts", 0) < focus.MAX_PAGES
+                    coverage = required_details(job, hospital)
+                    email_routes = [item for item in queue if item[0] in (1, 2)]
+                    email_extra = (
+                        not coverage["found"]["email"]
+                        and bool(email_routes)
+                        and focus.MAX_PAGES
+                        <= hospital.get("focused_attempts", 0)
+                        < focus.MAX_PAGES + focus.EMAIL_FOLLOWUP_PAGES
+                    )
+                    allow_new = (job.get("max_pages") is None or attempted < job["max_pages"]) and (
+                        hospital.get("focused_attempts", 0) < focus.MAX_PAGES or email_extra
+                    )
                     if not allow_new and not any(item[0] == RETRY_PRIORITY for item in queue):
                         break
                     checkpoint(
@@ -555,12 +568,18 @@ async def _crawl_serial(job, save, limits=None):
                         hospital["stop_reason"] = reason
                         break
                     contact_routes = [item for item in queue if item[0] == 1]
-                    if (
+                    if allow_new and email_extra:
+                        route = min(email_routes)
+                        queue.remove(route)
+                        heapq.heapify(queue)
+                    elif (
                         allow_new
                         and (job.get("max_pages") is None or job["max_pages"] >= 16)
                         and hospital.get("focused_attempts", 0) > 0
                         and hospital["focused_attempts"] % 4 == 0
-                        and not (coverage["found"]["phone"] and coverage["found"]["address"])
+                        and not all(
+                            coverage["found"][field] for field in ("phone", "address", "email")
+                        )
                         and contact_routes
                     ):
                         route = min(contact_routes)

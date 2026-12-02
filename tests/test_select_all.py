@@ -21,8 +21,10 @@ def test_directory_scan_supports_over_twenty_and_shared_websites(monkeypatch):
     assert len(app.JOBS[result["id"]]["hospitals"]) == 35
 
 
-def test_mixed_scan_keeps_twenty_provider_limit(monkeypatch):
+def test_mixed_scan_respects_configured_provider_limit(monkeypatch):
     import pytest
+
+    monkeypatch.setattr(app, "MAX_SCAN_PROVIDERS", 20)
 
     records = [
         {

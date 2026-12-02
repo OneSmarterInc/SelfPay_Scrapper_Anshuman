@@ -116,3 +116,39 @@ def test_malformed_excel_cells_rejected_cleanly():
                 dest.writestr(name, data)
         with pytest.raises(ValueError):
             read_file("malformed.xlsx", base64.b64encode(out.getvalue()).decode())
+
+
+def test_large_mixed_scan_preserves_provider_rows_on_shared_sites(monkeypatch):
+    monkeypatch.setattr(app, "JOBS", {})
+    monkeypatch.setattr(app, "save", lambda job: None)
+    records = [
+        {"id": f"D-{i}", "name": f"Center {i}", "urls": ["https://example.com/locations"]}
+        for i in range(22)
+    ]
+    monkeypatch.setattr(app, "directory", lambda: {"records": records})
+
+    async def noop(job):
+        pass
+
+    monkeypatch.setattr(app, "run_scan", noop)
+    client = TestClient(app.app)
+    headers = {"x-app-token": app.TOKEN}
+    payload = {
+        "record_ids": [records[0]["id"]],
+        "files": [
+            vars(file([[r["name"], r["urls"][0], r["id"]] for r in records[1:]])),
+        ],
+        "urls": [f"https://example.org/location/{i}" for i in range(21)],
+    }
+    response = client.post("/api/scans", json=payload, headers=headers)
+    assert response.status_code == 200
+    hospitals = app.JOBS[response.json()["id"]]["hospitals"]
+    assert len(hospitals) == 43
+    assert [h["record_id"] for h in hospitals if h["record_id"]] == [r["id"] for r in records]
+
+    app.JOBS.clear()
+    payload["record_ids"].append(records[1]["id"])
+    response = client.post("/api/scans", json=payload, headers=headers)
+    assert (
+        response.status_code == 400 and "Duplicate directory record ID" in response.json()["detail"]
+    )

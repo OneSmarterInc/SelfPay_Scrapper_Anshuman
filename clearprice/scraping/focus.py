@@ -4,6 +4,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 MAX_PAGES = 32
+EMAIL_FOLLOWUP_PAGES = 12
 MAX_DEPTH = 3
 MAX_SITEMAPS = 6
 MAX_OCR_PAGES = 4
@@ -15,7 +16,7 @@ PRICE = re.compile(
     re.IGNORECASE,
 )
 CONTACT = re.compile(
-    r"\b(?:contacts?|locations?|facilities|centers?|centres|directions|hours|scheduling|appointments?)\b|find us",
+    r"\b(?:contacts?|locations?|facilities|centers?|centres|directions|hours|scheduling|appointments?|email|medical records|patient relations|patient support|release of information)\b|find us",
     re.IGNORECASE,
 )
 ABOUT = re.compile(r"\babout\b|who we are", re.IGNORECASE)
