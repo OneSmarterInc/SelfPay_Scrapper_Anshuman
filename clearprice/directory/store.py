@@ -12,12 +12,14 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from clearprice.directory.directory_index import install as install_directory_index
 from clearprice.directory.matching import (
     FacilityIndex,
     contact_scope_issue,
     field_key,
     location_scope_issue,
 )
+from clearprice.directory.proposal_index import install as install_proposal_index
 from clearprice.extraction.contact_values import MULTI_FIELDS, contains
 from clearprice.extraction.contact_values import append as append_contact
 from clearprice.extraction.exams import exam_scope
@@ -179,6 +181,65 @@ class Store:
         records = [refresh(json.loads(row[0])) for row in rows]
         return {"records": records, "summary": summarize(records)}
 
+    def directory_page(self, query, category, gap, limit=20, offset=0, *, ids_only=False):
+        filters, args = [], []
+        if query.strip():
+            filters.append("instr(lower_text(search_text), ?) > 0")
+            args.append(query.strip().lower())
+        if category:
+            filters.append("category = ?")
+            args.append(category)
+        if gap == "any":
+            filters.append("json_array_length(missing_fields) > 0")
+        elif gap:
+            filters.append(
+                "(? IN (SELECT value FROM json_each(missing_fields)) "
+                "OR ? IN (SELECT value FROM json_each(missing_prices)))"
+            )
+            args.extend((gap, gap))
+        if ids_only:
+            filters.append("has_urls")
+        where = " WHERE " + " AND ".join(filters) if filters else ""
+        with self.connect() as db:
+            install_directory_index(db)
+            db.create_function("lower_text", 1, lambda text: text.lower())
+            if ids_only:
+                return {
+                    "ids": [
+                        row[0]
+                        for row in db.execute(
+                            "SELECT id FROM directory_index" + where + " ORDER BY ord", args
+                        )
+                    ]
+                }
+            db.execute("BEGIN")
+            total = db.execute("SELECT COUNT(*) FROM directory_index" + where, args).fetchone()[0]
+            offset = min(offset, max(0, (total - 1) // limit) * limit)
+            rows = db.execute(
+                "SELECT records.body FROM (SELECT id,ord FROM directory_index"
+                + where
+                + " ORDER BY ord LIMIT ? OFFSET ?) page "
+                "JOIN records ON records.id=page.id ORDER BY page.ord",
+                [*args, limit, offset],
+            ).fetchall()
+            summary = {"rows": 0, "with_urls": 0, "with_missing_contacts": 0, "categories": {}}
+            for cat, urls, gaps, count in db.execute(
+                "SELECT category,has_urls,json_array_length(missing_fields)>0, "
+                "COUNT(*) FROM directory_index GROUP BY 1,2,3"
+            ):
+                summary["rows"] += count
+                summary["with_urls"] += count if urls else 0
+                summary["with_missing_contacts"] += count if gaps else 0
+                if cat is not None:
+                    summary["categories"][cat] = summary["categories"].get(cat, 0) + count
+        return {
+            "records": [refresh(json.loads(row[0])) for row in rows],
+            "summary": summary,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+        }
+
     def import_data(self, data):
         # Imports merge new IDs only. Existing edited records cannot be silently reset.
         added = unchanged = conflicts = 0
@@ -226,13 +287,23 @@ class Store:
             return [json.loads(r[0]) for r in db.execute(query, args)]
 
     def add_proposals(self, items):
+        items = list(items)
+        if not items:
+            return
+        scan_ids = {item.get("scan_id") or "" for item in items}
         with self.connect() as db:
+            install_proposal_index(db)
             db.execute("BEGIN IMMEDIATE")
-            existing = {
-                proposal_key(json.loads(row[0]))
-                for row in db.execute("SELECT body FROM proposals")
-                if json.loads(row[0]).get("status") != "invalidated"
-            }
+            existing = set()
+            for scan_id in scan_ids:
+                for (body,) in db.execute(
+                    "SELECT p.body FROM proposal_index i CROSS JOIN proposals p ON p.id=i.id "
+                    "WHERE i.scan_id=? AND i.status<>'invalidated'",
+                    (scan_id,),
+                ):
+                    proposal = json.loads(body)
+                    if proposal.get("status") != "invalidated":
+                        existing.add(proposal_key(proposal))
             for item in items:
                 semantic = proposal_key(item)
                 if semantic in existing:
@@ -572,16 +643,28 @@ class Store:
                 args = [limit, offset]
             return [json.loads(row[0]) for row in db.execute(query, args)]
 
-    def directory_history(self):
+    def directory_history(self, record_ids=None):
         # Directory badges need the latest applied value per field, not every full historical offer.
+        if record_ids is not None and not record_ids:
+            return []
+        record_scope = ""
+        if record_ids is not None:
+            record_scope = (
+                " AND json_extract(body,'$.record_id') IN ("
+                + ",".join("?" for _ in record_ids)
+                + ")"
+            )
         with self.connect() as db:
-            rows = db.execute("""SELECT json_extract(body,'$.record_id'),json_extract(body,'$.field'),
+            rows = db.execute(
+                f"""SELECT json_extract(body,'$.record_id'),json_extract(body,'$.field'),
                 json_type(body,'$.before'),json_extract(body,'$.after.name'),
                 substr(json_extract(body,'$.before.source.' || json_quote(json_extract(body,'$.field'))),1,500),
                 substr(json_extract(body,'$.after.source.' || json_quote(json_extract(body,'$.field'))),1,500)
                 FROM audit_summaries WHERE rowid IN (
-                  SELECT max(rowid) FROM audit_summaries WHERE json_extract(body,'$.undone')=0
-                  GROUP BY json_extract(body,'$.record_id'),json_extract(body,'$.field')) ORDER BY rowid DESC""").fetchall()
+                  SELECT max(rowid) FROM audit_summaries WHERE json_extract(body,'$.undone')=0{record_scope}
+                  GROUP BY json_extract(body,'$.record_id'),json_extract(body,'$.field')) ORDER BY rowid DESC""",
+                record_ids or (),
+            ).fetchall()
         return [
             dict(
                 record_id=rid,

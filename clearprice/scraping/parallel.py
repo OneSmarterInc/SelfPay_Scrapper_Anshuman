@@ -335,4 +335,4 @@ async def run(job, persist, serial):
         metrics["response_cache_hits"] = cache.hits
         metrics["response_cache_bytes"] = cache.bytes
         ACTIVE_CACHE.reset(cache_token)
-        save(force=True)
+        await asyncio.to_thread(save, force=True)

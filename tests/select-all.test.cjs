@@ -4,35 +4,35 @@ const test = require('node:test'),
   fs = require('node:fs'),
   vm = require('node:vm');
 const source = fs.readFileSync('static/app.js', 'utf8');
-test('directory select all covers filtered records beyond one page and skips missing URLs', () => {
+test('directory select all asks for matching record IDs across pages', async () => {
   const nodes = {
     directorySearch: { value: 'Center' },
     categoryFilter: { value: '' },
     gapFilter: { value: '' },
   };
   const c = vm.createContext({
-    directory: Array.from({ length: 45 }, (_, i) => ({
-      id: String(i),
-      name: 'Center ' + i,
-      urls: i === 0 ? [] : ['https://example.com'],
-      missing_fields: [],
-      state: '',
-      city: '',
-    })),
+    URLSearchParams,
+    AbortSignal,
+    api: async (url) => {
+      const query = new URL(url, 'http://localhost').searchParams;
+      assert.equal(query.get('q'), 'Center');
+      assert.equal(query.get('ids_only'), 'true');
+      return { ids: Array.from({ length: 44 }, (_, i) => String(i + 1)) };
+    },
     selected: new Set(),
     $: (id) => nodes[id] || (nodes[id] = {}),
     renderDirectory: () => {},
   });
   vm.runInContext(
     source.slice(
-      sourceIndex(source, 'function filteredDirectory(){'),
-      sourceIndex(source, 'function renderDirectory(){'),
+      sourceIndex(source, 'function directoryQuery(){'),
+      sourceIndex(source, 'async function loadDirectory(){'),
     ),
     c,
   );
   const line = statementSource(source, "$('selectAllRecords').onclick");
   vm.runInContext(line, c);
-  nodes.selectAllRecords.onclick();
+  await nodes.selectAllRecords.onclick();
   assert.equal(c.selected.size, 44);
   assert.ok(c.selected.has('44'));
   assert.ok(!c.selected.has('0'));

@@ -28,7 +28,7 @@ class Upload(BaseModel):
     record_id: str = Field(default="", max_length=200)
 
 
-def router(repository, jobs, persist, data_dir):
+def router(repository, jobs, persist, data_dir, lookup):
     routes = APIRouter(prefix="/api/provider-imports")
     lock = asyncio.Lock()
 
@@ -83,7 +83,7 @@ def router(repository, jobs, persist, data_dir):
                     store = repository()
                     records = store.directory()["records"]
                     job, content = prepare(payload.model_dump(), records)
-                    old = jobs().get(job["id"])
+                    old = lookup(job["id"])
                     if old:
                         retain(data_dir(), old, content)
                         return {"id": old["id"], "duplicate": True}
@@ -125,7 +125,7 @@ def router(repository, jobs, persist, data_dir):
 
     @routes.get("/{key}/file")
     def original(key: str):
-        job = jobs().get(key)
+        job = lookup(key)
         if not job or job.get("provider") != "document":
             raise HTTPException(404, "Imported document not found")
         path = original_path(data_dir(), job)

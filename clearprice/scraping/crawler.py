@@ -1194,4 +1194,4 @@ async def _crawl_serial(job, save, limits=None):
     finally:
         job["current_url"] = ""
         job["finished_at"] = datetime.now(timezone.utc).isoformat()
-        save(job)
+        await asyncio.to_thread(save, job)

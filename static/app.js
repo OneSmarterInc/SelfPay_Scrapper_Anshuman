@@ -141,23 +141,45 @@ function empty(title, body) {
   return `<div class="empty"><h2>${escapeHTML(title)}</h2><p>${escapeHTML(body)}</p></div>`;
 }
 
+let directoryTotal = 0,
+  directoryRows = 0,
+  directoryGeneration = 0,
+  directorySearchTimer;
+
+function directoryQuery() {
+  return new URLSearchParams({
+    q: $('directorySearch').value.trim(),
+    category: $('categoryFilter').value,
+    gap: $('gapFilter').value,
+  });
+}
+
 async function loadDirectory() {
-  const data = await api('/api/directory', { signal: AbortSignal.timeout(45000) });
+  const generation = ++directoryGeneration;
+  const query = directoryQuery();
+  const size = Number($('directoryPageSize').value);
+  query.set('limit', size);
+  query.set('offset', Math.max(0, page) * size);
+  const data = await api('/api/directory?' + query, { signal: AbortSignal.timeout(45000) });
+  if (generation !== directoryGeneration) return;
   directoryReady = true;
   directory = data.records.map((r) =>
     correctPriceGaps({ ...r, missing_fields: r.missing_fields || [] }),
   );
-  selected.clear();
-  $('navCount').textContent = directory.length.toLocaleString();
+  directoryRows = data.summary.rows;
+  directoryTotal = data.total;
+  $('navCount').textContent = directoryRows.toLocaleString();
   $('directorySummary').innerHTML =
-    `<span><strong>${directory.length.toLocaleString()}</strong> source records</span><span><strong>${(data.summary.with_urls || 0).toLocaleString()}</strong> with source URLs</span><span><strong>${(data.summary.with_missing_contacts || 0).toLocaleString()}</strong> records with contact gaps</span>`;
+    `<span><strong>${directoryRows.toLocaleString()}</strong> source records</span><span><strong>${(data.summary.with_urls || 0).toLocaleString()}</strong> with source URLs</span><span><strong>${(data.summary.with_missing_contacts || 0).toLocaleString()}</strong> records with contact gaps</span>`;
+  const category = $('categoryFilter').value;
   $('categoryFilter').innerHTML =
     '<option value="">All categories</option>' +
-    [...new Set(directory.map((r) => r.category))]
+    Object.keys(data.summary.categories)
       .sort()
       .map((c) => `<option>${escapeHTML(c)}</option>`)
       .join('');
-  page = 0;
+  $('categoryFilter').value = category;
+  page = Math.floor(data.offset / size);
   renderDirectory();
 }
 
@@ -166,30 +188,12 @@ let directoryReady = false,
 function ensureDirectory() {
   if (directoryReady) return Promise.resolve();
   if (!directoryRequest)
-    directoryRequest = loadDirectory()
-      .then(() => {
-        directoryReady = true;
-      })
-      .finally(() => {
-        directoryRequest = null;
-      });
+    directoryRequest = loadDirectory().finally(() => {
+      directoryRequest = null;
+    });
   return directoryRequest;
 }
 
-function filteredDirectory() {
-  const query = $('directorySearch').value.trim().toLowerCase();
-  const category = $('categoryFilter').value;
-  const gap = $('gapFilter').value;
-  return directory.filter(
-    (r) =>
-      (!gap ||
-        (gap === 'any'
-          ? r.missing_fields.length
-          : [...r.missing_fields, ...(r.missing_price_fields || [])].includes(gap))) &&
-      (!category || r.category === category) &&
-      `${r.name} ${r.state} ${r.city} ${r.id}`.toLowerCase().includes(query),
-  );
-}
 function directoryPriceSummary(record) {
   return (
     record.baseline ||
@@ -212,11 +216,9 @@ function renderDirectory() {
     $('nextPage').disabled = true;
     return;
   }
-  const filtered = filteredDirectory();
   const size = Number($('directoryPageSize').value);
-  page = Math.min(page, Math.max(0, Math.ceil(filtered.length / size) - 1));
   const start = page * size;
-  const rows = filtered.slice(start, start + size);
+  const rows = directory;
   $('directoryRows').innerHTML = rows.length
     ? rows
         .map(
@@ -224,12 +226,12 @@ function renderDirectory() {
             `<tr class="${(r.updates || []).length ? 'has-updates' : ''}"><td><input type="checkbox" aria-label="Select ${escapeHTML(r.name)}" data-select="${escapeHTML(r.id)}" ${selected.has(r.id) ? 'checked' : ''} ${r.urls.length ? '' : 'disabled'}></td><td><button class="text-button" data-record="${escapeHTML(r.id)}">${escapeHTML(r.name)}</button><small>${escapeHTML(r.id)} · ${escapeHTML(r.category)}</small><button class="text-button" data-center-record="${escapeHTML(r.id)}">Fetched details</button>${(r.updates || []).length ? `<span class="change-label ${(r.updates || []).some((u) => u.comparison_tone === 'different') ? 'different' : 'filled'}">${r.updates.length} updates: ${(r.updates || []).some((u) => u.state !== 'applied') ? 'Review needed' : 'Applied'}</span>` : ''}<small>${r.missing_fields.length ? 'Missing: ' + r.missing_fields.map((f) => ({ 'Current supported address': 'address', 'Current supported call number': 'phone', 'Current usable email': 'email' })[f]).join(', ') : 'Contact fields populated'}</small></td><td>${escapeHTML(r.state)}<small>${escapeHTML(r.city)}</small><small>${escapeHTML(r.scope)}</small></td><td>${badge(r.status || 'Not specified')}<small>${escapeHTML(directoryPriceSummary(r).slice(0, 160))}</small></td><td>${link(r.urls[0])}<small>${r.urls.length} source links</small></td></tr>`,
         )
         .join('')
-    : `<tr><td colspan="5">${empty(directory.length ? 'No matching records' : 'Import your imaging directory', directory.length ? 'Try another provider, state or category.' : 'Choose the original CSV to browse records and check their prices.')}</td></tr>`;
-  $('pageCount').textContent = filtered.length
-    ? `${start + 1}–${Math.min(start + size, filtered.length)} of ${filtered.length.toLocaleString()} records`
+    : `<tr><td colspan="5">${empty(directoryRows ? 'No matching records' : 'Import your imaging directory', directoryRows ? 'Try another provider, state or category.' : 'Choose the original CSV to browse records and check their prices.')}</td></tr>`;
+  $('pageCount').textContent = directoryTotal
+    ? `${start + 1}–${Math.min(start + size, directoryTotal)} of ${directoryTotal.toLocaleString()} records`
     : '0 records';
   $('previousPage').disabled = page === 0;
-  $('nextPage').disabled = start + size >= filtered.length;
+  $('nextPage').disabled = start + size >= directoryTotal;
   updateSelection();
 }
 
@@ -493,20 +495,22 @@ $('directoryRows').addEventListener('change', (e) => {
 
 $('directorySearch').addEventListener('input', () => {
   page = 0;
-  renderDirectory();
+  directoryGeneration++;
+  clearTimeout(directorySearchTimer);
+  directorySearchTimer = setTimeout(() => loadDirectory().catch(error), 200);
 });
 $('categoryFilter').addEventListener('change', () => {
   page = 0;
-  renderDirectory();
+  loadDirectory().catch(error);
 });
 $('previousPage').onclick = () => {
-  page--;
-  renderDirectory();
+  page = Math.max(0, page - 1);
+  loadDirectory().catch(error);
   resetListScroll('directory');
 };
 $('nextPage').onclick = () => {
   page++;
-  renderDirectory();
+  loadDirectory().catch(error);
   resetListScroll('directory');
 };
 $('scanSelected').onclick = () => {
@@ -634,7 +638,7 @@ for (const id of ['priceSearch', 'priceType', 'reviewFilter'])
 
 $('gapFilter').addEventListener('change', () => {
   page = 0;
-  renderDirectory();
+  loadDirectory().catch(error);
 });
 
 $('clearSelection').onclick = () => {
@@ -642,11 +646,16 @@ $('clearSelection').onclick = () => {
   renderDirectory();
 };
 
-$('selectAllRecords').onclick = () => {
-  filteredDirectory()
-    .filter((r) => r.urls.length)
-    .forEach((r) => selected.add(r.id));
-  renderDirectory();
+$('selectAllRecords').onclick = async () => {
+  const query = directoryQuery();
+  query.set('ids_only', 'true');
+  try {
+    const data = await api('/api/directory?' + query, { signal: AbortSignal.timeout(45000) });
+    data.ids.forEach((id) => selected.add(id));
+    renderDirectory();
+  } catch (err) {
+    error(err);
+  }
 };
 
 let proposalIndex = new Map();
@@ -680,6 +689,11 @@ async function updateProposalCount() {
 }
 
 function filteredProposals(ignoreStatus = false) {
+  if (typeof reviewPageData !== 'undefined' && reviewPageData) {
+    return reviewActionable.filter(
+      (p) => ignoreStatus || matchesReviewState(p.status, $('proposalStatus').value),
+    );
+  }
   const q = $('proposalSearch').value.trim().toLowerCase(),
     kind = $('proposalKind').value,
     status = $('proposalStatus').value,
@@ -699,17 +713,21 @@ function filteredProposals(ignoreStatus = false) {
 }
 
 let proposalLoad = null,
+  proposalQuery = '',
+  reviewPageData = null,
+  reviewActionable = [],
+  reviewSearchTimer,
   applyingUpdates = false,
   reviewDataReady = false;
 
-function setReviewData(data, groups, jobs) {
+function setReviewData(data, groups, jobs, scan) {
   proposals = data.proposals;
   proposalIndex = new Map(proposals.map((p) => [p.id, p]));
   centerRecords = groups;
   reviewDataReady = true;
   $('proposalNav').textContent = unresolvedReviewCount(data.counts).toLocaleString();
   const scanFilter = $('proposalScan'),
-    current = scanFilter.value;
+    current = scan ?? scanFilter.value;
   scanFilter.innerHTML =
     '<option value="">All scans</option>' +
     jobs
@@ -729,23 +747,49 @@ function reloadReviewAfterChange() {
   return loadProposals();
 }
 
-function loadProposals() {
-  if (proposalLoad) return proposalLoad;
-  if (!reviewDataReady) {
-    $('proposalRows').textContent = 'Loading review updates…';
-  }
+function loadProposals(requestedScan) {
+  const size = Number($('proposalPageSize').value);
+  const scan = requestedScan ?? $('proposalScan').value;
+  const query = new URLSearchParams({
+    limit: size,
+    offset: Math.max(0, proposalPage) * size,
+    status: $('proposalStatus').value,
+    scan,
+    kind: $('proposalKind').value,
+    q: $('proposalSearch').value.trim(),
+  }).toString();
+  if (proposalLoad && proposalQuery === query) return proposalLoad;
+  proposalQuery = query;
+  reviewDataReady = false;
+  $('proposalRows').textContent = 'Loading review updates…';
+  for (const id of [
+    'approveAll',
+    'applyApproved',
+    'rejectPage',
+    'selectAllUpdates',
+    'proposalPrevious',
+    'proposalNext',
+  ])
+    $(id).disabled = true;
   proposalLoad = (async () => {
     try {
-      const bundle = await api('/api/review/queue', { signal: AbortSignal.timeout(90000) });
-      setReviewData(bundle.review, bundle.centers, bundle.jobs);
+      const bundle = await api('/api/review/queue?' + query, {
+        signal: AbortSignal.timeout(90000),
+      });
+      if (proposalQuery !== query) return;
+      reviewPageData = bundle.page;
+      reviewActionable = bundle.actionable || [];
+      proposalPage = Math.floor(bundle.page.offset / size);
+      setReviewData(bundle.review, bundle.centers, bundle.jobs, scan);
       $('navCount').textContent = bundle.record_count.toLocaleString();
       $('reviewRetry').hidden = true;
     } catch (err) {
+      if (proposalQuery !== query) return;
       $('reviewRetry').hidden = false;
       if (!reviewDataReady) $('proposalRows').textContent = 'Review updates could not load.';
       throw err;
     } finally {
-      proposalLoad = null;
+      if (proposalQuery === query) proposalLoad = null;
     }
   })();
   return proposalLoad;
@@ -972,7 +1016,7 @@ function renderProposals() {
     return;
   }
   const filtered = filteredProposals(),
-    ids = new Set(filtered.map((p) => p.id));
+    ids = new Set(proposals.map((p) => p.id));
   const eligible = bulkEligible(filtered.filter((p) => reviewSelected.has(p.id)));
   $('approveAll').disabled = bulkApproving || !eligible.length;
   $('approveAll').textContent = bulkApproving
@@ -983,43 +1027,17 @@ function renderProposals() {
   $('applyApproved').textContent = applyingUpdates
     ? 'Applying to directory…'
     : `Apply approved to directory (${approved.length})`;
-  const scan = $('proposalScan').value,
-    priceOnly = $('proposalKind').value === 'price_findings';
-  const priceGroups = priceFindingGroups(centerRecords, {
-    scan,
-    status: $('proposalStatus').value,
-    query: $('proposalSearch').value.trim().toLowerCase(),
-  });
-  const priceCount = priceGroups.reduce((total, group) => total + group.observations.length, 0);
-  $('reviewPriceOption').textContent = `Price findings (${priceCount.toLocaleString()})`;
+  const priceOnly = $('proposalKind').value === 'price_findings';
+  const priceCount = priceOnly ? reviewPageData.matches : 0;
+  $('reviewPriceOption').textContent = priceOnly
+    ? `Price findings (${priceCount.toLocaleString()})`
+    : 'Price findings';
   const priceSummary = $('reviewPriceSummary');
   priceSummary.hidden = !priceOnly;
   if (priceOnly)
-    priceSummary.textContent = `${priceCount.toLocaleString()} new price ${priceCount === 1 ? 'finding' : 'findings'} across ${priceGroups.length.toLocaleString()} ${priceGroups.length === 1 ? 'center row' : 'center rows'}`;
-  let groups = centerRecords.filter((g) => g.proposal_ids.some((id) => ids.has(id)));
-  if (!$('proposalStatus').value && !$('proposalKind').value) {
-    const query = $('proposalSearch').value.trim().toLowerCase();
-    groups = centerRecords.filter(
-      (g) =>
-        (!scan || g.observations.some((o) => (o.scan_ids || [o.scan_id]).includes(scan))) &&
-        (!query || JSON.stringify(g).toLowerCase().includes(query)),
-    );
-  }
-  if (priceOnly) groups = priceGroups;
-  if (scan)
-    groups = groups.map((g) => ({
-      ...g,
-      observations: g.observations
-        .filter((o) => (o.scan_ids || [o.scan_id]).includes(scan))
-        .map((o) => ({
-          ...o,
-          review_targets: (o.review_targets || []).filter((t) => t.scan_id === scan),
-          sources: (o.sources || []).filter((t) => !t.scan_id || t.scan_id === scan),
-        })),
-    }));
+    priceSummary.textContent = `${priceCount.toLocaleString()} new price ${priceCount === 1 ? 'finding' : 'findings'} across ${reviewPageData.total.toLocaleString()} centers`;
   const size = Number($('proposalPageSize').value);
-  proposalPage = Math.min(proposalPage, Math.max(0, Math.ceil(groups.length / size) - 1));
-  const visible = groups.slice(proposalPage * size, (proposalPage + 1) * size);
+  const groups = priceOnly ? priceFindingGroups(centerRecords) : centerRecords;
   pageRejectIds = filtered
     .filter(
       (p) => reviewSelected.has(p.id) && ['pending', 'approved', 'needs_review'].includes(p.status),
@@ -1034,7 +1052,7 @@ function renderProposals() {
     ? 'Select matching directory updates'
     : 'No matching directory updates. Review individual evidence in the table.';
   $('proposalRows').innerHTML = groups.length
-    ? centerTable(visible, ids, priceOnly)
+    ? centerTable(groups, ids, priceOnly)
     : priceOnly
       ? empty('No matching price findings', 'Try another scan, review state, or search term.')
       : empty(
@@ -1043,14 +1061,14 @@ function renderProposals() {
         );
   const count = priceOnly
     ? `${priceCount.toLocaleString()} new price ${priceCount === 1 ? 'finding' : 'findings'}`
-    : `${filtered.length.toLocaleString()} matching updates`;
-  $('proposalPageLabel').textContent = groups.length
-    ? `${proposalPage * size + 1}–${Math.min((proposalPage + 1) * size, groups.length)} of ${groups.length} centers · ${count}`
+    : `${reviewPageData.matches.toLocaleString()} matching updates`;
+  $('proposalPageLabel').textContent = reviewPageData.total
+    ? `${proposalPage * size + 1}–${Math.min((proposalPage + 1) * size, reviewPageData.total)} of ${reviewPageData.total} centers · ${count}`
     : priceOnly
       ? count
       : '0 centers';
   $('proposalPrevious').disabled = proposalPage === 0;
-  $('proposalNext').disabled = (proposalPage + 1) * size >= groups.length;
+  $('proposalNext').disabled = (proposalPage + 1) * size >= reviewPageData.total;
 }
 async function loadScanCenters() {
   const id = currentJob?.id;
@@ -1094,17 +1112,20 @@ $('scanCenterNext').onclick = () => {
 for (const id of ['proposalSearch', 'proposalKind', 'proposalStatus', 'proposalScan'])
   $(id).addEventListener(id === 'proposalSearch' ? 'input' : 'change', () => {
     proposalPage = 0;
-    renderProposals();
+    clearTimeout(reviewSearchTimer);
+    if (id === 'proposalSearch') {
+      reviewSearchTimer = setTimeout(() => loadProposals().catch(error), 200);
+    } else loadProposals().catch(error);
   });
 
 $('proposalPrevious').onclick = () => {
-  proposalPage--;
-  renderProposals();
+  proposalPage = Math.max(0, proposalPage - 1);
+  loadProposals().catch(error);
   resetListScroll('proposals');
 };
 $('proposalNext').onclick = () => {
   proposalPage++;
-  renderProposals();
+  loadProposals().catch(error);
   resetListScroll('proposals');
 };
 
@@ -1115,10 +1136,8 @@ $('openUpdates').onclick = async () => {
     $('proposalSearch').value = '';
     $('proposalKind').value = '';
     $('proposalStatus').value = 'unresolved';
-    await loadProposals();
-    $('proposalScan').value = currentJob.id;
     proposalPage = 0;
-    renderProposals();
+    await loadProposals(currentJob.id);
   } catch (err) {
     error(err);
   }
@@ -1563,6 +1582,7 @@ function updatePageRoute(name) {
 async function restorePageRoute() {
   const route = parsePageRoute(location.hash);
   if (!route) {
+    directoryReady = false;
     view('directory');
     error(new Error('Page not found. Choose a page from the navigation.'));
     return;
@@ -1752,19 +1772,19 @@ document.addEventListener('change', async (event) => {
 });
 $('directoryPageSize').onchange = () => {
   page = 0;
-  renderDirectory();
+  loadDirectory().catch(error);
   resetListScroll('directory');
 };
 
 $('proposalPageSize').onchange = () => {
   proposalPage = 0;
-  renderProposals();
+  loadProposals().catch(error);
   resetListScroll('proposals');
 };
 $('resetDirectoryFilters').onclick = () => {
   for (const id of ['directorySearch', 'categoryFilter', 'gapFilter']) $(id).value = '';
   page = 0;
-  renderDirectory();
+  loadDirectory().catch(error);
 };
 $('resetPriceFilters').onclick = () => {
   for (const id of ['priceSearch', 'priceType', 'reviewFilter']) $(id).value = '';
@@ -1775,7 +1795,7 @@ $('resetProposalFilters').onclick = () => {
   for (const id of ['proposalSearch', 'proposalKind', 'proposalScan']) $(id).value = '';
   $('proposalStatus').value = 'unresolved';
   proposalPage = 0;
-  renderProposals();
+  loadProposals().catch(error);
 };
 
 let bulkApproving = false;
@@ -1926,7 +1946,7 @@ document.addEventListener('click', (event) => {
   $('proposalScan').value = '';
   $('proposalStatus').value = 'unresolved';
   proposalPage = 0;
-  renderProposals();
+  loadProposals().catch(error);
   resetListScroll('enrichment');
 });
 

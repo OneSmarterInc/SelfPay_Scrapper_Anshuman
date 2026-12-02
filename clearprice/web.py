@@ -2,6 +2,7 @@ import asyncio
 import csv
 import io
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -25,12 +26,15 @@ from clearprice.directory.workbooks import MAX_SCAN_PROVIDERS, read_file, templa
 from clearprice.imports.routes import router as provider_import_router
 from clearprice.paths import DATA_DIR, PROJECT_ROOT, STATIC_DIR
 from clearprice.scraping.crawler import canonical, crawl
+from clearprice.storage.catalog import read_summary, summarize_job, write_summary
 from clearprice.storage.checkpoints import load_snapshot, revision, write_checkpoint, write_snapshot
 
 ROOT = PROJECT_ROOT
 DATA = DATA_DIR
 DATA.mkdir(exist_ok=True)
 JOBS = {}
+SAVED_SCANS = {}
+CATALOG_TASK = None
 TASKS = set()
 TOKEN = secrets.token_urlsafe(32)
 SAVE_LOCK = threading.RLock()
@@ -55,6 +59,12 @@ def save(job):
     with SAVE_LOCK:
         dest = DATA / (job["id"] + ".json")
         write_snapshot(dest, job)
+        summary = summarize_job(job)
+        SAVED_SCANS[job["id"]] = summary
+        try:
+            write_summary(dest, summary)
+        except OSError:
+            pass
 
 
 def save_checkpoint(job, changed):
@@ -69,6 +79,12 @@ async def run_scan(job):
     await crawl(job, save)
     if job["status"] == "paused":
         return
+
+    job["enrichment_status"] = "preparing"
+    await asyncio.to_thread(finish_scan, job)
+
+
+def finish_scan(job):
     try:
         repository = store()
         proposals = build_proposals(job, repository.directory()["records"])
@@ -81,12 +97,8 @@ async def run_scan(job):
     save(job)
 
 
-@asynccontextmanager
-async def lifespan(app):
-    await asyncio.to_thread(store)
-    for file in DATA.glob("*.json"):
-        if file.name == "directory.json":
-            continue
+def restore_catalog(files):
+    for file in files:
         try:
             job = load_snapshot(file)
             if job["status"] in ("queued", "running"):
@@ -97,10 +109,71 @@ async def lifespan(app):
                     else "This older scan has no checkpoint. Start a new scan to retry."
                 )
                 save(job)
-            JOBS[job["id"]] = job
-        except (ValueError, KeyError):
+            else:
+                summary = summarize_job(job)
+                with SAVE_LOCK:
+                    if job["id"] not in SAVED_SCANS:
+                        SAVED_SCANS[job["id"]] = summary
+                        try:
+                            write_summary(file, summary)
+                        except OSError:
+                            pass
+        except (OSError, sqlite3.Error, ValueError, KeyError):
             continue
+
+
+def scan_summaries():
+    current = {key: summarize_job(job) for key, job in list(JOBS.items())}
+    return sorted(
+        (SAVED_SCANS.copy() | current).values(), key=lambda job: job["created_at"], reverse=True
+    )
+
+
+def saved_job(key):
+    if key in JOBS:
+        return JOBS[key]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", key) or key == "directory":
+        return None
+    try:
+        job = load_snapshot(DATA / f"{key}.json")
+        return job if job.get("id") == key else None
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        return None
+
+
+def require_catalog():
+    if CATALOG_TASK is not None and not CATALOG_TASK.done():
+        raise HTTPException(
+            409, "Clearprice is restoring saved scan statuses. Try again in a moment."
+        )
+
+
+def scan_in_progress():
+    return any(not task.done() for task in TASKS) or any(
+        job["status"] in ("queued", "running") for job in JOBS.values()
+    )
+
+
+@asynccontextmanager
+async def lifespan(app):
+    global CATALOG_TASK
+    await asyncio.to_thread(store)
+    SAVED_SCANS.clear()
+    uncached = []
+    for file in DATA.glob("*.json"):
+        if file.name != "directory.json":
+            summary = read_summary(file)
+            if summary and summary["status"] not in {"running", "queued"}:
+                SAVED_SCANS[summary["id"]] = summary
+            else:
+                uncached.append(file)
+    CATALOG_TASK = (
+        asyncio.create_task(asyncio.to_thread(restore_catalog, uncached)) if uncached else None
+    )
     yield
+    if CATALOG_TASK is not None:
+        await CATALOG_TASK
+        CATALOG_TASK = None
     pending = list(TASKS)
     for task in pending:
         task.cancel()
@@ -206,7 +279,7 @@ async def apify_import(key: str):
     from clearprice.cloud.store import Ledger
 
     def build():
-        job = import_job(Ledger(DATA), key, store(), JOBS.get("apify-" + key), max_batches=12)
+        job = import_job(Ledger(DATA), key, store(), saved_job("apify-" + key), max_batches=12)
         save(job)
         return job
 
@@ -309,21 +382,37 @@ def worker_get(path):
 
 
 @worker_get("/api/directory")
-def get_directory():
+def get_directory(
+    limit: int | None = Query(None, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    q: str = Query("", max_length=300),
+    category: str = Query("", max_length=150),
+    gap: str = Query("", max_length=100),
+    ids_only: bool = False,
+):
     repository = store()
-    data = repository.directory()
+    if ids_only:
+        return repository.directory_page(q, category, gap, ids_only=True)
+    data = (
+        repository.directory_page(q, category, gap, limit, offset)
+        if limit
+        else repository.directory()
+    )
+    record_ids = [record["id"] for record in data["records"]] if limit else None
+    proposals = repository.proposals(["pending", "approved"])
+    if record_ids is not None:
+        page_ids = set(record_ids)
+        proposals = [item for item in proposals if item.get("record_id") in page_ids]
     marks = signals(
         data["records"],
-        repository.proposals(["pending", "approved"]),
-        repository.directory_history(),
+        proposals,
+        repository.directory_history(record_ids),
     )
     for row in data["records"]:
         row["updates"] = marks.get(row["id"], [])
     # Preserve full source fields in storage.
-    return {
-        "summary": data["summary"],
-        "records": [{k: v for k, v in row.items() if k != "source"} for row in data["records"]],
-    }
+    data["records"] = [{k: v for k, v in row.items() if k != "source"} for row in data["records"]]
+    return data
 
 
 @app.get("/api/directory/export.csv")
@@ -354,7 +443,8 @@ def get_record(record_id: str):
 
 @app.post("/api/directory")
 async def import_directory(request: Request):
-    if any(j["status"] in ("running", "queued", "paused") for j in JOBS.values()):
+    require_catalog()
+    if scan_in_progress() or any(j["status"] == "paused" for j in scan_summaries()):
         raise HTTPException(
             409,
             "Finish or stop paused scans and wait for the active scan before replacing the directory.",
@@ -427,7 +517,8 @@ class ScanInput(BaseModel):
 
 @app.post("/api/scans")
 async def start_scan(payload: ScanInput):
-    if any(j["status"] in ("running", "queued") for j in JOBS.values()):
+    require_catalog()
+    if scan_in_progress():
         raise HTTPException(409, "A scan is already active. Stop it or wait for it to finish.")
     hospitals = []
     selected = []
@@ -514,19 +605,7 @@ async def start_scan(payload: ScanInput):
 
 @app.get("/api/scans")
 def scans():
-    return [
-        dict(
-            id=j["id"],
-            created_at=j["created_at"],
-            status=j["status"],
-            provider=j.get("provider", "local"),
-            hospital_count=len(j["hospitals"]),
-            hospital_name=j["hospitals"][0]["name"] if j["hospitals"] else "",
-            prices=len(j["results"]),
-            pages=len(j["pages"]),
-        )
-        for j in sorted(list(JOBS.values()), key=lambda j: j["created_at"], reverse=True)
-    ]
+    return scan_summaries()
 
 
 @app.get("/api/dashboard")
@@ -555,18 +634,8 @@ def dashboard_summary():
         contact_gaps += any(flags[:3])
         for index, is_missing in enumerate(flags):
             gaps[index] += is_missing
-    jobs = sorted(list(JOBS.values()), key=lambda j: j["created_at"], reverse=True)
-    recent = [
-        dict(
-            id=j["id"],
-            created_at=j["created_at"],
-            status=j["status"],
-            prices=len(j["results"]),
-            hospital_count=len(j["hospitals"]),
-            hospital_name=j["hospitals"][0]["name"] if j["hospitals"] else "",
-        )
-        for j in jobs[:5]
-    ]
+    jobs = scan_summaries()
+    recent = jobs[:5]
     stats = dict(
         total=total,
         gaps=[
@@ -596,9 +665,10 @@ def dashboard_summary():
 
 
 def get_job(key):
-    if key not in JOBS:
+    job = saved_job(key)
+    if job is None:
         raise HTTPException(404, "Scan not found")
-    return JOBS[key]
+    return job
 
 
 @app.get("/api/scans/{key}")
@@ -682,13 +752,15 @@ async def change_concurrency(key: str, payload: ConcurrencyInput):
 
 @app.post("/api/scans/{key}/resume")
 async def resume(key: str):
+    require_catalog()
     job = get_job(key)
     if job["status"] != "paused" or not job.get("checkpoint"):
         raise HTTPException(409, "This scan has no paused checkpoint to resume.")
-    if any(j["status"] in ("running", "queued") for j in JOBS.values()):
+    if scan_in_progress():
         raise HTTPException(409, "Pause or finish the active scan first.")
     job.update(status="queued", pause_requested=False, cancel_requested=False)
     save(job)
+    JOBS[key] = job
     task = asyncio.create_task(run_scan(job))
     TASKS.add(task)
     task.add_done_callback(TASKS.discard)
@@ -859,12 +931,24 @@ class ProposalReview(BaseModel):
 
 
 @app.get("/api/review/queue")
-def review_queue():
+def review_queue(
+    limit: int | None = Query(None, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    status: str = Query("unresolved", max_length=50),
+    scan: str = Query("", max_length=200),
+    kind: str = Query("", max_length=50),
+    q: str = Query("", max_length=300),
+):
     import gzip
 
     from clearprice.directory.review import read_queue
 
-    data = read_queue(DATA / "enrichment.sqlite3", list(JOBS.values()))
+    scope = (
+        dict(limit=limit, offset=offset, status=status, scan=scan, kind=kind, query=q)
+        if limit
+        else None
+    )
+    data = read_queue(DATA / "enrichment.sqlite3", scan_summaries(), scope)
     return Response(
         gzip.compress(
             json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode(), compresslevel=1
@@ -929,9 +1013,10 @@ def review_control_state():
 def read_review_control_state():
     path = DATA / "enrichment.sqlite3"
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
-        pairs = db.execute("SELECT id, json_extract(body,'$.status') FROM proposals").fetchall()
+        pairs = db.execute("SELECT id,status FROM dashboard_proposals").fetchall()
     revisions = {}
-    for key in list(JOBS):
+    for job in scan_summaries():
+        key = job["id"]
         try:
             revisions[key] = revision(DATA / f"{key}.json")
         except FileNotFoundError:
@@ -969,7 +1054,7 @@ def apply_proposals(payload: ProposalReview):
         if scan_id not in rejected_by_scan:
             rejected_by_scan[scan_id] = {
                 r["id"]
-                for r in JOBS.get(scan_id, {}).get("results", [])
+                for r in (saved_job(scan_id) or {}).get("results", [])
                 if r.get("review") == "rejected"
             }
         for result_id in rejected_by_scan[scan_id].intersection(
@@ -991,6 +1076,8 @@ def rebuild_proposals(key: str):
     job = get_job(key)
     if job["status"] in ("running", "queued"):
         raise HTTPException(409, "Wait for the scan to finish first.")
+    if job.get("enrichment_status") == "preparing":
+        raise HTTPException(409, "Clearprice is still preparing this scan's updates. Try again shortly.")
     if job.get("contacts") and job.get("extraction_version", 0) < 2:
         raise HTTPException(
             409,
@@ -1015,7 +1102,8 @@ def center_findings(scan_id: str = "", record_id: str = ""):
     records = repository.directory()["records"]
     indexed = {r["id"]: r for r in records}
     proposals = [describe(p, indexed.get(p.get("record_id"))) for p in repository.proposals()]
-    result = centers(records, proposals, list(JOBS.values()), scan_id)
+    jobs = (saved_job(j["id"]) for j in scan_summaries() if not scan_id or j["id"] == scan_id)
+    result = centers(records, proposals, filter(None, jobs), scan_id)
     return {"centers": [g for g in result if not record_id or g["record_id"] == record_id]}
 
 
@@ -1070,5 +1158,5 @@ def index():
     return FileResponse(STATIC_DIR / "index.html")
 
 
-app.include_router(provider_import_router(store, lambda: JOBS, save, lambda: DATA))
+app.include_router(provider_import_router(store, lambda: JOBS, save, lambda: DATA, saved_job))
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
